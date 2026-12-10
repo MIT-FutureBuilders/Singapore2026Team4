@@ -17,8 +17,11 @@ function loadEnv() {
 loadEnv();
 
 const { handleScan } = require('./server/scan');
+const { handleConvert } = require('./server/convert');
 
 const PORT = Number(process.env.PORT) || 3000;
+// Bind to all interfaces so phones on the same Wi-Fi/LAN can reach the app.
+const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // AI runs locally through Ollama. No API key or paid service is needed.
@@ -78,6 +81,9 @@ function handleApi(req, res, pathname) {
   if (req.method === 'POST' && pathname === '/api/scan') {
     return handleScan(req, res, config, sendJson);
   }
+  if (req.method === 'POST' && pathname === '/api/convert') {
+    return handleConvert(req, res, sendJson);
+  }
   if (req.method === 'GET' && pathname === '/api/status') {
     return sendJson(res, 200, { ok: true, aiConfigured: true, model: config.model });
   }
@@ -100,7 +106,7 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`Server running on http://localhost:${PORT} (LAN: http://<this-computer-ip>:${PORT})`);
   console.log(`Using local model "${config.model}" at ${config.ollamaUrl}`);
 });
