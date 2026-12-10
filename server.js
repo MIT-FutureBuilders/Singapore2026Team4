@@ -18,6 +18,7 @@ loadEnv();
 
 const { handleScan } = require('./server/scan');
 const { handleConvert } = require('./server/convert');
+const { handleRecognizeStorage } = require('./server/storage-recognize');
 
 const PORT = Number(process.env.PORT) || 3000;
 // Bind to all interfaces so phones on the same Wi-Fi/LAN can reach the app.
@@ -80,6 +81,9 @@ function serveStatic(req, res) {
 function handleApi(req, res, pathname) {
   if (req.method === 'POST' && pathname === '/api/scan') {
     return handleScan(req, res, config, sendJson);
+  }
+  if (req.method === 'POST' && pathname === '/api/recognize-storage') {
+    return handleRecognizeStorage(req, res, config, sendJson);
   }
   if (req.method === 'POST' && pathname === '/api/convert') {
     return handleConvert(req, res, sendJson);

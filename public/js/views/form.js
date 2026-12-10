@@ -2,6 +2,7 @@ import { el, newId } from '../dom.js';
 import * as db from '../db.js';
 import { prepareImage, STORAGE_MAX_SIDE } from '../image.js';
 import { DEFAULT_ROOMS } from '../rooms.js';
+import { recognizeStorage, toFieldValues } from '../recognize.js';
 
 export async function formView(id) {
   const existing = id ? await db.get(id) : null;
@@ -70,6 +71,46 @@ export async function formView(id) {
     );
   }
   renderPhoto();
+
+  // ---- AI storage recognition ----
+  const aiStatus = el('p', { class: 'hint', role: 'status', hidden: true });
+  const aiBtn = el('button', { class: 'btn', type: 'button', onclick: () => runRecognition() }, 'Identify with AI');
+  const aiRow = el('div', { class: 'photo-actions' }, aiBtn);
+
+  function setAiBusy(busy, text) {
+    aiBtn.disabled = busy;
+    aiStatus.hidden = !text;
+    aiStatus.textContent = text || '';
+  }
+
+  async function runRecognition() {
+    if (!state.photo) return fail('Take or upload a photo first, then tap Identify with AI.');
+    clearError();
+    setAiBusy(true, 'Analysing photo… this can take a minute on a local model.');
+    try {
+      const result = await recognizeStorage(state.photo);
+      const values = toFieldValues(result);
+      // Fill only the fields the AI could determine, so typed input is never overwritten by an empty result.
+      if (values.name) {
+        state.name = values.name;
+        nameInput.value = values.name;
+      }
+      if (values.items) {
+        state.items = values.items;
+        itemsInput.value = values.items;
+      }
+      const notes = [];
+      if (values.capacity) notes.push('Capacity: ' + values.capacity + '.');
+      if (values.recommended.length) notes.push('Suggested: ' + values.recommended.join(', ') + '.');
+      const found = Boolean(values.name || values.items);
+      setAiBusy(false, found
+        ? 'AI suggestions added. Review them before saving. ' + notes.join(' ')
+        : 'AI could not tell what is inside. Please fill in the fields.');
+    } catch (err) {
+      setAiBusy(false);
+      fail(err.message);
+    }
+  }
 
   // ---- Name and items ----
   const nameInput = el('input', {
@@ -185,6 +226,8 @@ export async function formView(id) {
       el('span', { class: 'label' }, 'Photo'),
       photoPreview,
       photoActions,
+      aiRow,
+      aiStatus,
       cameraInput,
       uploadInput,
     ),
