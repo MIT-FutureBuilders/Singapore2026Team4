@@ -141,6 +141,9 @@ async function runScan(req, config) {
     model: config.model,
   };
 
+  // Log the raw model reply before any validation, so empty or odd results can be diagnosed.
+  console.log('[scan] raw model reply:', reply);
+
   const parsed = parseJson(reply);
   if (parsed.error) {
     const why = stopReason === 'length' ? 'The reply was cut off before it finished.' : 'The reply was not valid JSON.';

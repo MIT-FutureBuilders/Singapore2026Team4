@@ -8,6 +8,8 @@
     "dev": "node server.js"
   },
   "dependencies": {
-    "jimp": "^0.22.12"
+    "jimp": "^0.22.12",
+    "heic-decode": "^2.1.0",
+    "libheif-js": "^1.23.7"
   }
 }

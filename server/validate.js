@@ -83,6 +83,10 @@ function validateResult(data, spotNames) {
   });
 
   if (problems.length) return { ok: false, problems };
+  // An empty task list is only valid when the model says nothing is out of place.
+  if (tasks.length === 0 && Array.isArray(data.unclear_items) && data.unclear_items.length > 0) {
+    return { ok: false, problems: ['The model listed unclear items but returned no tasks. Try again.'] };
+  }
   return {
     ok: true,
     value: { tasks, unclear_items: data.unclear_items, photo_quality: data.photo_quality },

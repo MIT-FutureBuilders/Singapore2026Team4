@@ -1,6 +1,6 @@
 import { el } from '../dom.js';
 import * as db from '../db.js';
-import { resizeImage } from '../image.js';
+import { prepareImage, ROOM_MAX_SIDE } from '../image.js';
 import { startSession } from '../state.js';
 
 function toDataUrl(blob) {
@@ -32,7 +32,7 @@ export async function scanView() {
     if (!file) return;
     errorBox.hidden = true;
     try {
-      photo = await resizeImage(file, 1500, 0.85);
+      photo = await prepareImage(file, ROOM_MAX_SIDE);
     } catch {
       photo = null;
       goBtn.disabled = true;
@@ -46,8 +46,8 @@ export async function scanView() {
     goBtn.disabled = false;
   }
 
-  const camera = el('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: (e) => pick(e.target.files[0]) });
-  const upload = el('input', { type: 'file', accept: 'image/*', hidden: true, onchange: (e) => pick(e.target.files[0]) });
+  const camera = el('input', { type: 'file', accept: 'image/*,.heic,.heif', capture: 'environment', hidden: true, onchange: (e) => pick(e.target.files[0]) });
+  const upload = el('input', { type: 'file', accept: 'image/*,.heic,.heif', hidden: true, onchange: (e) => pick(e.target.files[0]) });
 
   goBtn.addEventListener('click', async () => {
     if (!photo) return;

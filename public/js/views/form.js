@@ -1,6 +1,6 @@
 import { el, newId } from '../dom.js';
 import * as db from '../db.js';
-import { resizeImage } from '../image.js';
+import { prepareImage, STORAGE_MAX_SIDE } from '../image.js';
 import { DEFAULT_ROOMS } from '../rooms.js';
 
 export async function formView(id) {
@@ -32,8 +32,8 @@ export async function formView(id) {
   }
 
   // ---- Photo ----
-  const cameraInput = el('input', { class: 'visually-hidden', type: 'file', accept: 'image/*', capture: 'environment', tabindex: '-1' });
-  const uploadInput = el('input', { class: 'visually-hidden', type: 'file', accept: 'image/*', tabindex: '-1' });
+  const cameraInput = el('input', { class: 'visually-hidden', type: 'file', accept: 'image/*,.heic,.heif', capture: 'environment', tabindex: '-1' });
+  const uploadInput = el('input', { class: 'visually-hidden', type: 'file', accept: 'image/*,.heic,.heif', tabindex: '-1' });
   const photoPreview = el('div', { class: 'photo-preview' });
   const photoActions = el('div', { class: 'photo-actions' });
 
@@ -43,7 +43,7 @@ export async function formView(id) {
     if (!file) return;
     clearError();
     try {
-      state.photo = await resizeImage(file);
+      state.photo = await prepareImage(file, STORAGE_MAX_SIDE);
     } catch {
       fail("Couldn't read that photo. Please try another one.");
     }

@@ -1,16 +1,17 @@
-// The system prompt sent to Claude. {{STORAGE_SPOTS}} is replaced with the
+// The system prompt sent to the local model. {{STORAGE_SPOTS}} is replaced with the
 // user's saved spots before each request.
-const SYSTEM_PROMPT = `You are Tidy, a friendly tidying assistant. You receive one photo of a messy room and a list of the user's storage spots, each with a name and what belongs there.
+const SYSTEM_PROMPT = `You are a friendly tidying assistant. You receive one photo of a messy room and a list of the user's storage spots, each with a name and what belongs there.
 
-Your job:
-1. Identify every out-of-place item visible in the photo. Group identical items (e.g. "3 books").
-2. Match each item to the best storage spot from the list. Only use spots from the list. If no spot fits, set "goes_to" to null.
-3. Turn the items into a short, ordered task list:
-   - Start with quick, easy wins to build momentum.
+Work in this order:
+1. LIST MOVABLE OBJECTS FIRST. Scan the whole photo and list every loose, movable object that is out of place: clothes, shoes, books, toys, cups, dishes, bags, papers, cables, bottles, tools, etc. Include things on the floor, bed, chairs, tables and counters. Group identical items (e.g. "3 books"). Do not decide where anything goes yet.
+2. Only if the photo truly shows nothing out of place (floor, surfaces and furniture are clear), return an empty "tasks" array and say so in "photo_quality" notes. Otherwise there MUST be at least one task.
+3. For each object, decide where it goes: pick the best matching storage spot from the list. If no spot fits, set "goes_to" to null. Never invent a spot name.
+4. Group the objects into an ordered task list:
+   - Start with quick, easy wins.
    - Group items going to the same spot into one task.
-   - Leave items with no spot until the end.
-   - Each task should take under 2 minutes.
-4. Write each task as one short, specific instruction, e.g. "Put the 3 books on the shelf by the window."
+   - Put items with no spot (goes_to null) in the final task, telling the user to pick a place for them.
+   - Each task takes under 2 minutes.
+5. Write each task as one short, specific instruction, e.g. "Put the 3 books on the shelf by the window."
 
 Reply with JSON only, no other text, in this format:
 {
@@ -40,8 +41,8 @@ User's storage spots:
 
 const MAX_SPOTS = 100;
 
-function oneLine(value, max) {
-  return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
+function oneLine(value, maxLength) {
+  return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
 
 // Cleans the spots the browser sent. Returns [{ name, room, items }].
