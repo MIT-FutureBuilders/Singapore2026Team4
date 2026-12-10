@@ -45,9 +45,12 @@ export async function formView(id) {
     clearError();
     try {
       state.photo = await prepareImage(file, STORAGE_MAX_SIDE);
-    } catch {
-      fail("Couldn't read that photo. Please try another one.");
-    }
+    
+} catch (err) {
+  console.error('Image preparation failed:', err);
+  fail("Couldn't read that photo. Please try another one.");
+}
+
     renderPhoto();
   }
   cameraInput.addEventListener('change', () => pick(cameraInput));
@@ -67,7 +70,7 @@ export async function formView(id) {
     photoActions.replaceChildren(
       el('button', { class: 'btn', type: 'button', onclick: () => cameraInput.click() }, has ? 'Retake photo' : 'Take photo'),
       el('button', { class: 'btn', type: 'button', onclick: () => uploadInput.click() }, has ? 'Choose another' : 'Upload photo'),
-      has ? el('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { state.photo = null; renderPhoto(); } }, 'Remove photo') : null,
+      has ? el('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { state.photo = null; renderPhoto(); } }, 'Remove photo') : '',
     );
   }
   renderPhoto();
@@ -90,19 +93,23 @@ export async function formView(id) {
     try {
       const result = await recognizeStorage(state.photo);
       const values = toFieldValues(result);
-      // Fill only the fields the AI could determine, so typed input is never overwritten by an empty result.
-      if (values.name) {
+      // Never overwrite text the user has typed: only fill fields that are empty or were
+      // filled by a previous AI run.
+      if (values.name && (!nameInput.value.trim() || nameInput.dataset.ai === '1')) {
         state.name = values.name;
         nameInput.value = values.name;
+        nameInput.dataset.ai = '1';
       }
-      if (values.items) {
-        state.items = values.items;
-        itemsInput.value = values.items;
+      const suggestedItems = values.recommended.length ? values.recommended.join(', ') : values.items;
+      if (suggestedItems && (!itemsInput.value.trim() || itemsInput.dataset.ai === '1')) {
+        state.items = suggestedItems;
+        itemsInput.value = suggestedItems;
+        itemsInput.dataset.ai = '1';
       }
       const notes = [];
       if (values.capacity) notes.push('Capacity: ' + values.capacity + '.');
       if (values.recommended.length) notes.push('Suggested: ' + values.recommended.join(', ') + '.');
-      const found = Boolean(values.name || values.items);
+      const found = Boolean(values.name || suggestedItems);
       setAiBusy(false, found
         ? 'AI suggestions added. Review them before saving. ' + notes.join(' ')
         : 'AI could not tell what is inside. Please fill in the fields.');

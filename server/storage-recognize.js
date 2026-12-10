@@ -14,17 +14,22 @@ const MAX_BODY_BYTES = 25 * 1024 * 1024;
 const AI_TIMEOUT_MS = 180 * 1000;
 const STORAGE_MAX_SIDE = 768;
 
+
 const SYSTEM_PROMPT = [
-  'You identify a storage location (drawer, shelf, box, bin, cabinet, closet) from one photo.',
-  'Reply with JSON only, exactly this shape:',
-  '{"name": string|null, "contents": string[]|null, "recommended_items": string[]|null, "available_capacity": string|null}',
-  'Rules:',
-  '- "name": a short descriptive label for the spot, e.g. "Left desk drawer". Use null if the location type is unclear.',
-  '- "contents": only objects you can clearly see inside. Use null if the inside is not visible. Never guess hidden items.',
-  '- "recommended_items": item types that suit this storage type and apparent size. Use null if the size is unknown.',
-  '- "available_capacity": a rough free-space description such as "about half full" or "nearly empty". Use null if you cannot judge it. Never give a number you cannot see.',
-  'Do not add any text outside the JSON.',
+  'Identify the main storage container in the image.',
+  'Ignore unrelated surrounding clutter.',
+  'Storage containers include pencil cases, drawers, shelves, bags, boxes, cabinets, trays and organizers.',
+  'Identify the container even if it is closed or empty.',
+  'Return JSON with exactly four fields:',
+  'name, contents, recommended_items, available_capacity.',
+  'Use null for unknown contents or capacity.',
+  'Always recommend suitable items based on the identified storage type.',
+  'Do not return null for recommended_items just because the contents or exact size are unknown.',
+  'For example, a closed pencil case is suitable for pens, pencils and erasers.',
+  'Do not invent existing contents or available capacity.',
+  'Return JSON only.',
 ].join('\n');
+
 
 class HttpError extends Error {
   constructor(status, code, message) {
