@@ -8,7 +8,7 @@ function loadEnv() {
   const file = path.join(__dirname, '.env');
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
     if (!m || line.trim().startsWith('#')) continue;
     const value = m[2].replace(/^(['"])(.*)\1$/, '$2');
     if (process.env[m[1]] === undefined) process.env[m[1]] = value;
@@ -21,10 +21,10 @@ const { handleScan } = require('./server/scan');
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-// The API key lives ONLY here, on the server. It is never sent to the browser.
+// AI runs locally through Ollama. No API key or paid service is needed.
 const config = {
-  anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
-  model: 'claude-haiku-5-5',
+  ollamaUrl: process.env.OLLAMA_URL || 'http://localhost:11434/api/chat',
+  model: process.env.OLLAMA_MODEL || 'qwen3-vl:4b-instruct',
 };
 
 // --- Helpers ----------------------------------------------------------------
@@ -73,15 +73,13 @@ function serveStatic(req, res) {
 }
 
 // --- API routes -------------------------------------------------------------
-// Future endpoints (e.g. POST /api/scan) will call Claude from here, using
-// config.anthropicApiKey and config.model.
+// POST /api/scan calls the local Ollama model using config.ollamaUrl and config.model.
 function handleApi(req, res, pathname) {
   if (req.method === 'POST' && pathname === '/api/scan') {
     return handleScan(req, res, config, sendJson);
   }
   if (req.method === 'GET' && pathname === '/api/status') {
-    // Only reports whether a key is set, never the key itself.
-    return sendJson(res, 200, { ok: true, aiConfigured: Boolean(config.anthropicApiKey) });
+    return sendJson(res, 200, { ok: true, aiConfigured: true, model: config.model });
   }
   sendJson(res, 404, { error: 'Unknown API route' });
 }
@@ -104,7 +102,5 @@ const server = http.createServer((req, res) => {
 
 server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
-  if (!config.anthropicApiKey) {
-    console.warn('ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key.');
-  }
+  console.log(`Using local model "${config.model}" at ${config.ollamaUrl}`);
 });

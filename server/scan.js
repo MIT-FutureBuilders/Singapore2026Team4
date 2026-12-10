@@ -1,13 +1,12 @@
-// POST /api/scan: resize the photo, ask Claude, validate the JSON reply.
-// The API key is read from the config passed in by server.js and is only ever
-// sent to api.anthropic.com. It never reaches the browser.
+// POST /api/scan: resize the photo, ask the local Ollama model, validate the JSON reply.
+// Ollama runs on this computer (default http://localhost:11434/api/chat).
+// No API key or paid service is needed.
 const { cleanSpots, buildSystemPrompt } = require('./prompt');
 const { resizeForAi } = require('./image');
 const { parseJson, validateResult } = require('./validate');
 
-const API_URL = 'https://api.anthropic.com/v1/messages';
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // JSON with a base64 phone photo
-const AI_TIMEOUT_MS = 90 * 1000;
+const AI_TIMEOUT_MS = 180 * 1000; // local models on CPU can be slow
 
 class HttpError extends Error {
   constructor(status, code, message, extra) {
@@ -18,7 +17,7 @@ class HttpError extends Error {
   }
 }
 
-// --- Tiny per-IP limit so a stray loop can't burn through API credit --------
+// --- Tiny per-IP limit so a stray loop can't flood the local model ----------
 const hits = new Map();
 function rateLimit(ip) {
   const now = Date.now();
@@ -58,40 +57,36 @@ function decodeImage(value) {
   return buf;
 }
 
-async function callClaude(config, system, jpegBase64) {
+async function callLocalModel(config, system, jpegBase64) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), AI_TIMEOUT_MS);
   let res;
   let text;
   try {
-    res = await fetch(API_URL, {
+    res = await fetch(config.ollamaUrl, {
       method: 'POST',
       signal: ctrl.signal,
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': config.anthropicApiKey,
-        'anthropic-version': '2023-06-01',
-      },
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         model: config.model,
-        max_tokens: 4096,
-        system,
+        stream: false,
+        format: 'json',
+        options: { num_ctx: 8192, num_predict: 2048 },
         messages: [
+          { role: 'system', content: system },
           {
             role: 'user',
-            content: [
-              { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpegBase64 } },
-              { type: 'text', text: 'Here is the photo of the messy room. Reply with JSON only.' },
-            ],
+            content: 'Here is the photo of the messy room. Reply with JSON only.',
+            images: [jpegBase64],
           },
         ],
       }),
     });
     text = await res.text();
   } catch (e) {
-    if (e && e.name === 'AbortError') throw new HttpError(504, 'ai_timeout', 'Claude took too long to answer. Please try again.');
-    console.error('Claude request failed:', e && e.message);
-    throw new HttpError(502, 'ai_unreachable', "Couldn't reach Claude. Check the server's internet connection.");
+    if (e && e.name === 'AbortError') throw new HttpError(504, 'ai_timeout', 'The local model took too long to answer. Please try again.');
+    console.error('Local model request failed:', e && e.message);
+    throw new HttpError(502, 'ai_unreachable', "Couldn't reach the local model. Is Ollama running on this computer?");
   } finally {
     clearTimeout(timer);
   }
@@ -104,24 +99,19 @@ async function callClaude(config, system, jpegBase64) {
   }
 
   if (!res.ok) {
-    const detail = data && data.error && data.error.message ? data.error.message : '';
-    console.error(`Claude API error ${res.status}: ${detail}`);
-    if (res.status === 401 || res.status === 403) throw new HttpError(502, 'ai_auth', 'Claude rejected the API key. Check ANTHROPIC_API_KEY on the server.');
-    if (res.status === 404) throw new HttpError(502, 'ai_model', `Claude could not find the model "${config.model}".`);
-    if (res.status === 429) throw new HttpError(503, 'ai_busy', 'Claude is rate limiting requests right now. Please try again shortly.');
-    if (res.status === 529 || res.status >= 500) throw new HttpError(503, 'ai_busy', 'Claude is overloaded right now. Please try again shortly.');
-    throw new HttpError(502, 'ai_error', 'Claude returned an error' + (detail ? ': ' + detail : '.'));
+    const detail = data && data.error ? String(data.error) : '';
+    console.error(`Ollama error ${res.status}: ${detail}`);
+    if (res.status === 404) throw new HttpError(502, 'ai_model', `The local model "${config.model}" is not installed. Run: ollama pull ${config.model}`);
+    throw new HttpError(502, 'ai_error', 'The local model returned an error' + (detail ? ': ' + detail : '.'));
   }
 
-  if (!data || !Array.isArray(data.content)) throw new HttpError(502, 'ai_error', 'Claude sent a reply the server could not read.');
-  const reply = data.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  return { reply, stopReason: data.stop_reason };
+  if (!data || !data.message || typeof data.message.content !== 'string') {
+    throw new HttpError(502, 'ai_error', 'The local model sent a reply the server could not read.');
+  }
+  return { reply: data.message.content, stopReason: data.done_reason };
 }
 
 async function runScan(req, config) {
-  if (!config.anthropicApiKey) {
-    throw new HttpError(503, 'no_key', 'The server has no ANTHROPIC_API_KEY set. Add it to .env and restart.');
-  }
   rateLimit(req.socket.remoteAddress || 'unknown');
 
   const body = await readJsonBody(req);
@@ -138,7 +128,7 @@ async function runScan(req, config) {
   }
 
   const system = buildSystemPrompt(spots);
-  const { reply, stopReason } = await callClaude(config, system, photo.buffer.toString('base64'));
+  const { reply, stopReason } = await callLocalModel(config, system, photo.buffer.toString('base64'));
 
   const meta = {
     photo: {
@@ -153,12 +143,12 @@ async function runScan(req, config) {
 
   const parsed = parseJson(reply);
   if (parsed.error) {
-    const why = stopReason === 'max_tokens' ? 'The reply was cut off before it finished.' : 'The reply was not valid JSON.';
+    const why = stopReason === 'length' ? 'The reply was cut off before it finished.' : 'The reply was not valid JSON.';
     throw new HttpError(502, 'invalid_json', why + ' Please try again.', { raw: reply, problems: [parsed.error], meta });
   }
   const checked = validateResult(parsed.value, spots.map((s) => s.name));
   if (!checked.ok) {
-    throw new HttpError(502, 'invalid_shape', "Claude's reply didn't match the expected format. Please try again.", {
+    throw new HttpError(502, 'invalid_shape', "The model's reply didn't match the expected format. Please try again.", {
       raw: reply,
       problems: checked.problems,
       meta,
