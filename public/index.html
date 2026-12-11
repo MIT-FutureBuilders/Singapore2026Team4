@@ -1,14 +1,38 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#f4efe6" />
-  <title>Tidy</title>
-  <link rel="stylesheet" href="/style.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tidy Map</title>
+  <meta name="description" content="Photograph a messy room and get short, ordered tasks that put each thing back in its own home.">
+  <meta name="theme-color" content="#f4ecdf">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Tidy Map">
+  <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/js/app.js"></script>
 </head>
 <body>
-  <div id="app"></div>
-  <script type="module" src="/app.js"></script>
+  <a class="visually-hidden" href="#main">Skip to content</a>
+  <div class="app">
+    <header class="topbar"><div class="topbar-inner" id="topbar"></div></header>
+    <main class="page" id="main" tabindex="-1"></main>
+    <nav class="tabbar" aria-label="Main">
+      <ul>
+        <li><a href="/" data-tab="home"><span class="tab-home-label"><span class="tab-ico"></span><span class="wm-text"></span></span><span class="tab-text">Home</span></a></li>
+        <li><a href="/storage" data-tab="storage"><span class="tab-ico"></span><span>Storage</span></a></li>
+        <li><a href="/league" data-tab="league"><span class="tab-ico"></span><span>League</span></a></li>
+        <li><a href="/find" data-tab="find"><span class="tab-ico"></span><span>Find</span></a></li>
+        <li><a href="/account" data-tab="account"><span class="tab-ico"></span><span>Account</span></a></li>
+      </ul>
+    </nav>
+  </div>
+  <div class="toast-host" aria-live="polite"></div>
+  <noscript>Tidy Map needs JavaScript to use your camera and run item detection on your phone.</noscript>
 </body>
 </html>

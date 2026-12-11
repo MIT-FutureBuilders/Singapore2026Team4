@@ -1,272 +1,361 @@
-import { el, newId } from '../dom.js';
-import * as db from '../db.js';
-import { session, endSession } from '../state.js';
+// Task screen (pattern: detail — one task record at a time) and "Check my work".
+import { store, uid } from '../store.js';
+import { session } from '../session.js';
+import { icon } from '../icons.js';
+import { esc, tape, toast, sheet, $, $$ } from '../ui.js';
+import { sceneSVG } from '../sample-room.js';
+import { award, mascot, track } from '../game.js';
+import { traceHTML, planTasks } from '../planner.js';
+import { showRewards } from '../rewards.js';
+import { go } from '../app.js';
 
-const clamp01 = (n) => Math.min(1, Math.max(0, Number(n) || 0));
+const reduce = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const INVARIANT = ['clothes', 'shoes', 'glasses', 'scissors', 'headphones', 'jeans'];
+const plural = (n, w) => (n === 1 || INVARIANT.includes(w) || /s$/.test(w) ? w : /(x|ch|sh)$/.test(w) ? `${w}es` : `${w}s`);
+const nameOf = (it) => (it.count === 1 || INVARIANT.includes(it.label) ? it.label : `${it.count} ${plural(it.count, it.label)}`);
+const itemPhrase = (it) => (it.count > 1 ? `${it.count} ${plural(it.count, it.label)}` : INVARIANT.includes(it.label) ? it.label : `the ${it.label}`);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const dimsOf = (s) => s.dims || [1200, 900];
 
-function plan(result) {
-  const tasks = [];
-  const homeless = [];
-  for (const t of result.tasks || []) {
-    const items = t.items || [];
-    const homed = items.filter((i) => i.goes_to);
-    for (const i of items) if (!i.goes_to) homeless.push(i);
-    if (homed.length) tasks.push({ step: t.step, instruction: t.instruction, items: homed });
-  }
-  return { tasks, homeless };
+function noSession() {
+  return {
+    title: 'Tasks', back: '/', noTabs: true,
+    html: `<div class="empty"><span class="tape is-ghost">Nothing to tidy</span><h1 class="h2">Scan a room to get tasks</h1><p>Take one photo and Tidy Map turns the mess into short steps, quick wins first.</p><div class="row" style="flex-wrap:wrap;margin-top:var(--s5)"><a class="btn btn-primary" style="margin-top:0" href="/scan">${icon('camera')}Scan my room</a><a class="btn btn-secondary" href="/scan?sample=1">Try a sample room</a></div></div>`,
+  };
 }
 
-function photoWithBoxes(url, items) {
-  const wrap = el('div', { class: 'photo-wrap' }, el('img', { src: url, alt: 'Your room' }));
-  items.forEach((it, n) => {
-    const b = Array.isArray(it.box) ? it.box.map(clamp01) : null;
-    if (!b || b.length !== 4) return;
-    const [x1, y1, x2, y2] = [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])];
-    wrap.append(el('div', {
-      class: `hl${it.confidence === 'low' ? ' hl-low' : ''}`,
-      style: `left:${x1 * 100}%;top:${y1 * 100}%;width:${Math.max(x2 - x1, 0.03) * 100}%;height:${Math.max(y2 - y1, 0.03) * 100}%`,
-      title: it.name,
-    }, el('span', {}, `${it.count > 1 ? it.count + '× ' : ''}${it.name}`)));
-  });
-  return wrap;
+// The photo (sample illustration or your blurred photo) with item boxes on top.
+export function sceneHTML(s, currentIds, { hideDone = true, items = s.items, caption } = {}) {
+  const [W, H] = dimsOf(s);
+  const k = W / 1200; // stroke and tag sizes scale with the photo
+  const r = 10 * k;
+  const roundRect = ([x, y, w, h]) => `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 -${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1 -${r} -${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r} -${r}z`;
+  const boxesOf = (it) => it.boxes || [it.box];
+  const holes = items.filter((i) => currentIds.includes(i.id)).flatMap(boxesOf).map(roundRect).join('');
+  const marks = items.map((it) => {
+    const now = currentIds.includes(it.id);
+    const gone = hideDone && s.done?.includes(it.id);
+    const rects = boxesOf(it).map(([x, y, w, h]) => `<rect class="box ${now ? 'is-now' : ''} ${gone ? 'is-gone' : ''}" x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" style="stroke-width:${(now ? 4 : 2) * k}px"/>`).join('');
+    if (!now) return rects;
+    const [x, y, w, h] = it.box;
+    const text = nameOf(it).toUpperCase();
+    const fs = 28 * k, tw = (text.length * 19 + 36) * k, th = 48 * k;
+    const tx = Math.min(Math.max(8 * k, x), W - tw - 8 * k);
+    const ty = y - th - 10 * k < 8 * k ? y + h + 8 * k : y - th - 10 * k;
+    return `${rects}<g class="box-tag"><rect x="${tx}" y="${ty}" width="${tw}" height="${th}" rx="${4 * k}" fill="#f07a62"/><text x="${tx + 18 * k}" y="${ty + 33 * k}" font-family="Archivo, sans-serif" font-size="${fs}" font-weight="600" style="font-stretch:78%;letter-spacing:.08em" fill="#14213d">${esc(text)}</text></g>`;
+  }).join('');
+  const base = s.sample ? sceneSVG() : `<img src="${s.photo}" alt="Your room, with faces blurred" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">`;
+  return `<div class="scene" style="aspect-ratio:${W}/${H}">${base}
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0;width:100%;height:100%" aria-hidden="true">
+      ${currentIds.length ? `<path class="dim" fill-rule="evenodd" d="M0 0h${W}v${H}H0z${holes}"/>` : ''}${marks}</svg>
+    ${caption ? `<span class="scene-cap">${esc(caption)}</span>` : s.sample ? '<span class="scene-cap">Sample room</span>' : ''}</div>`;
 }
 
-function addToSpot(spot, name) {
-  const have = String(spot.items || '').split(/[,\n]/).map((x) => x.trim().toLowerCase());
-  if (have.includes(name.trim().toLowerCase())) return false;
-  spot.items = spot.items && spot.items.trim() ? `${spot.items.trim().replace(/,$/, '')}, ${name}` : name;
-  spot.updatedAt = Date.now();
-  return true;
+export function applyTidied(root, s) {
+  if (!s.sample) return;
+  (s.done || []).forEach((id) => { const g = root.querySelector(`#item-${id}`); if (g) g.style.opacity = '0'; });
+  if (s.done?.includes('i-books')) root.querySelector('#placed-books')?.setAttribute('opacity', '1');
+  if (s.done?.includes('i-clothes')) root.querySelector('#placed-clothes')?.setAttribute('opacity', '1');
 }
 
-function celebration(done, skipped, assigned) {
-  const colors = ['#2f6b4f', '#d9a441', '#c2573f', '#5b8fb9', '#8a6bb0'];
-  const confetti = el('div', { class: 'confetti', 'aria-hidden': 'true' },
-    Array.from({ length: 28 }, (_, i) => el('i', {
-      style: `left:${(i * 37) % 100}%;background:${colors[i % colors.length]};animation-delay:${(i % 7) * 0.12}s;animation-duration:${1.6 + (i % 5) * 0.25}s`,
-    })));
-  const bits = [`${done} done`];
-  if (skipped) bits.push(`${skipped} skipped`);
-  if (assigned) bits.push(`${assigned} given a home`);
-  return el('main', { class: 'screen center' },
-    confetti,
-    el('div', { class: 'big-emoji', 'aria-hidden': 'true' }, '🎉'),
-    el('h1', {}, 'Room tidied!'),
-    el('p', { class: 'muted' }, bits.join(' · ')),
-    el('a', { class: 'btn', href: '#/', onclick: () => endSession() }, 'Back to home'),
-  );
+function rewrite(task, s) {
+  const its = task.item_ids.map((id) => s.items.find((i) => i.id === id));
+  const spot = s.spots.find((p) => p.id === its[0].spotId);
+  const what = its.map(itemPhrase).join(' and ');
+  task.instruction = spot ? `Put ${what} in the ${spot.name.charAt(0).toLowerCase() + spot.name.slice(1)}.` : `Choose a home for ${what}.`;
 }
 
-export async function tasksView() {
-  const s = session.current;
-  if (!s) {
-    location.hash = '#/scan';
-    return el('div');
-  }
-  const { tasks, homeless } = plan(s.result);
-  const spots = [...s.spots];
-  const unclear = Array.isArray(s.result.unclear_items) ? s.result.unclear_items : [];
-  const st = { i: 0, done: 0, skipped: 0, assigned: new Set(), flash: '', open: false };
+const thumbOf = (s, it) => (it.thumb ? `<img src="${it.thumb}" alt="">` : s.sample ? sceneSVG({ viewBox: `${it.box[0] - 20} ${it.box[1] - 20} ${Math.max(it.box[2], it.box[3]) + 40} ${Math.max(it.box[2], it.box[3]) + 40}`, cls: 'crop', label: it.label }) : icon('image'));
 
-  if (!s.logged) {
-    s.logged = true;
-    const n = (s.result.tasks || []).reduce((sum, t) => sum + (t.items || []).length, 0);
-    db.addLog({ id: newId(), kind: 'scan', at: Date.now(), tasks: (s.result.tasks || []).length, items: n }).catch(() => {});
-  }
-  const root = el('div', { class: 'tasks-root' });
-  const total = tasks.length + (homeless.length ? 1 : 0);
+export function tasks() {
+  const s = session.get();
+  if (!s) return noSession();
+  s.done ??= [];
+  s.earned ??= [];
 
-  const rawBlock = el('details', { class: 'raw-box' },
-    el('summary', {}, 'Raw AI result'),
-    el('pre', { class: 'raw' }, JSON.stringify(s.result, null, 2)));
+  return {
+    title: s.sample ? 'Sample room' : 'Tidying',
+    back: '/',
+    backIcon: 'x',
+    backLabel: 'Pause tidying',
+    noTabs: true,
+    wide: true,
+    html: `<div id="t"></div>`,
+    mount(el) {
+      const root = el.querySelector('#t');
 
-  const qualityNote = s.result.photo_quality && s.result.photo_quality !== 'good'
-    ? el('p', { class: 'notice' }, `Photo looks ${String(s.result.photo_quality).replace('_', ' ')}. The plan may miss things.`)
-    : null;
+      function render(animate = false) {
+        const total = s.plan.tasks.length;
+        if (s.index >= total) return celebrate();
+        const task = s.plan.tasks[s.index];
+        const its = task.item_ids.map((id) => s.items.find((i) => i.id === id)).filter(Boolean);
+        const spot = s.spots.find((p) => p.id === its[0]?.spotId);
+        const unsure = its.some((i) => i.confidence !== 'high');
+        const allItems = s.items.reduce((a, i) => a + i.count, 0);
+        const away = s.items.filter((i) => s.done.includes(i.id)).reduce((a, i) => a + i.count, 0);
+        const bars = s.plan.tasks.map((_, i) => `<i class="${s.status[i] === 'done' ? 'is-done' : s.status[i] === 'skip' ? 'is-skip' : i === s.index ? 'is-now' : ''}"></i>`).join('');
 
-  function show(node) {
-    root.replaceChildren(node);
-    window.scrollTo(0, 0);
-  }
+        root.innerHTML = `
+          <div class="task-layout">
+            <div class="task-photo stack">
+              <div class="progress">
+                <div class="row-between"><p class="small" style="font-weight:500" aria-live="polite">Task ${s.index + 1} of ${total}</p><p class="meta">${away} of ${allItems} items away</p></div>
+                <div class="progress-bar" aria-hidden="true">${bars}</div>
+              </div>
+              ${sceneHTML(s, task.item_ids)}
+              ${s.planWarning && s.index === 0 ? `<p class="meta">Planned on your phone: ${esc(s.planWarning)}</p>` : ''}
+              ${s.plan.summary && s.index === 0 ? `<div class="pip-talk pip-talk-sm">${mascot('happy', { size: 48 })}<p class="bubble small">${esc(s.plan.summary)}</p></div>` : ''}
+              ${s.trace?.length ? `<button class="btn btn-quiet" id="how" style="justify-self:start">${icon('sparkle')}How Pip planned this</button>` : ''}
+            </div>
 
-  function advance() {
-    st.i += 1;
-    render();
-  }
+            <section class="task-card ${animate ? 'task-enter' : ''}" aria-labelledby="task-text">
+              <p class="task-text" id="task-text">${esc(task.instruction)}</p>
+              <div class="task-route">
+                ${tape(its.map(nameOf).join(' + '), 'is-lg is-ghost')}
+                ${icon('arrow', { cls: 'arrow' })}
+                ${spot ? tape(spot.name, 'is-xl tape-stamp') : tape('Needs a home', 'is-xl is-ghost')}
+              </div>
+              ${spot ? `<p class="task-items">${esc(spot.room || '')}${spot.belongs ? `. Holds ${esc(spot.belongs.toLowerCase())}.` : ''}</p>` : `<div class="notice notice-warn">${icon('info')}<p>None of your spots fit this. Leave it for now, or add a spot so next time it has a home.</p></div>`}
+              ${unsure && spot ? `<p class="small muted">Not completely sure about this one. If it's off, tap "This is wrong".</p>` : ''}
+              <div class="task-actions">
+                <button class="btn btn-secondary btn-lg" id="skip">${icon('skip')}Skip</button>
+                <button class="btn btn-done btn-lg" id="done">${icon('check')}${spot ? 'Done' : 'Leave for now'}</button>
+              </div>
+              <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+                <button class="btn btn-quiet" id="wrong">${icon('flag')}This is wrong</button>
+                ${spot ? `<span class="meta">+10 XP</span>` : `<a class="btn btn-quiet" href="/storage/new">${icon('plus')}Add a spot</a>`}
+              </div>
+            </section>
+          </div>`;
+        applyTidied(root, s);
 
-  function render() {
-    if (st.i >= total) {
-      show(celebration(st.done, st.skipped, st.assigned.size));
-      return;
-    }
-    if (st.i < tasks.length) renderTask(tasks[st.i]);
-    else renderHomeless();
-  }
+        root.querySelector('#done').onclick = () => advance('done', task, its, spot);
+        root.querySelector('#skip').onclick = () => advance('skip', task, its, spot);
+        root.querySelector('#wrong').onclick = () => correct(task, its, spot);
+        root.querySelector('#how')?.addEventListener('click', showTrace);
+      }
 
-  function header(label) {
-    return el('div', { class: 'progress-head' },
-      el('a', { class: 'back', href: '#/', onclick: () => endSession() }, '✕ Quit'),
-      el('strong', {}, label),
-      el('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(total), 'aria-valuenow': String(st.i) },
-        el('span', { style: `width:${(st.i / total) * 100}%` })));
-  }
+      function showTrace() {
+        const turns = s.planUsage?.turns;
+        sheet('How Pip planned this', `
+          <p class="small muted" style="margin-bottom:var(--s4)">Pip is an AI agent. It looked things up with tools, checked its own plan, and only ever saw a text list of items, never your photo.${turns ? ` ${turns} model calls.` : ''}</p>
+          ${traceHTML(s.trace, icon)}`);
+      }
 
-  function wrongPanel(t) {
-    const forms = t.items.map((it) => {
-      const name = el('input', { type: 'text', value: it.name, maxlength: '80', 'aria-label': 'Item name' });
-      const known = spots.some((sp) => sp.name === it.goes_to);
-      const select = el('select', { 'aria-label': `Where does ${it.name} go?` },
-        known ? null : el('option', { value: '' }, it.goes_to || 'No spot'),
-        ...spots.map((sp) => el('option', { value: sp.id, selected: sp.name === it.goes_to }, sp.name)));
-      return { it, name, select, node: el('div', { class: 'fix-row' },
-        el('label', {}, 'What is it really?', name),
-        el('label', {}, 'Where does it go?', select)) };
-    });
-    const err = el('p', { class: 'error', hidden: true });
-    const save = el('button', { class: 'btn', type: 'button' }, 'Save correction');
-    save.addEventListener('click', async () => {
-      save.disabled = true;
-      let changed = 0;
-      try {
-        for (const f of forms) {
-          const it = f.it;
-          const fixedName = f.name.value.trim() || it.name;
-          const target = spots.find((sp) => sp.id === f.select.value);
-          const fixedSpot = target ? target.name : it.goes_to;
-          const nameChanged = fixedName !== it.name;
-          const spotChanged = fixedSpot !== it.goes_to;
-          if (!nameChanged && !spotChanged) continue;
-          if (spotChanged && addToSpot(target, fixedName)) await db.put(target);
-          await db.addLog({
-            id: newId(), kind: 'correction', at: Date.now(),
-            change: nameChanged && spotChanged ? 'both' : nameChanged ? 'name' : 'spot',
-            aiName: it.name, aiSpot: it.goes_to || '', fixedName, fixedSpot, confidence: it.confidence || '',
+      function advance(kind, task, its, spot) {
+        s.status[s.index] = kind;
+        if (kind === 'done' && spot) {
+          s.done.push(...task.item_ids);
+          s.earned.push(...award('task'));
+          if (!s.firstDone && !s.sample) { s.firstDone = true; track('start', (Date.now() - s.startedAt) / 1000); }
+          store.set((st) => {
+            its.forEach((it) => st.memory.unshift({
+              id: uid(), label: it.label, count: it.count, spotId: spot.id, spotName: spot.name, room: spot.room,
+              date: new Date().toISOString(), sample: !!s.sample,
+              ...(s.sample ? { crop: { scene: 'sample', box: it.box } } : { thumb: it.thumb, emb: it.emb ? (() => { try { return btoa(String.fromCharCode(...new Uint8Array(Float32Array.from(it.emb).buffer))); } catch { return null; } })() : null }),
+            }));
+            st.memory = st.memory.slice(0, 300);
           });
-          it.name = fixedName;
-          it.goes_to = fixedSpot;
-          changed += 1;
-          if (spotChanged) t.instruction = `Put ${t.items.map((x) => x.name).join(", ")} in ${[...new Set(t.items.map((x) => x.goes_to))].join(", ")}.`;
+          its.forEach((it) => { const g = root.querySelector(`#item-${it.id}`); if (g) { g.style.transition = 'opacity 300ms ease-in'; g.style.opacity = '0'; } });
+          root.querySelectorAll('.box.is-now, .box-tag, .dim').forEach((n) => (n.style.opacity = '0'));
         }
-      } catch {
-        err.textContent = "Couldn't save the correction. Try again.";
-        err.hidden = false;
-        save.disabled = false;
+        s.index++;
+        session.save();
+        setTimeout(() => render(true), reduce() ? 0 : kind === 'done' ? 300 : 100);
+      }
+
+      function correct(task, its, spot) {
+        const it = its[0];
+        let pick = spot?.id ?? null;
+        const spots = s.spots;
+        const { panel, close } = sheet('What’s wrong?', `
+          <form id="fix" class="stack-lg">
+            <fieldset style="border:0;padding:0;margin:0" class="stack-sm">
+              <legend class="label" style="font-weight:500;font-size:var(--t-small);margin-bottom:8px">Where does the ${esc(it.label)} really go?</legend>
+              <ul class="choice-list">
+                ${spots.map((p) => `<li><button type="button" class="choice" data-spot="${p.id}" aria-pressed="${p.id === pick}"><span>${tape(p.name)}<span class="meta" style="display:block;margin-top:4px">${esc(p.room || '')}</span></span>${icon('check', { cls: 'check' })}</button></li>`).join('')}
+                <li><button type="button" class="choice" data-spot="" aria-pressed="${pick === null}"><span>${tape('Needs a home', 'is-ghost')}</span>${icon('check', { cls: 'check' })}</button></li>
+              </ul>
+            </fieldset>
+            <div class="field">
+              <label for="fix-label">What is it?</label>
+              <input class="input" id="fix-label" value="${esc(it.label)}" autocomplete="off">
+              <span class="hint">Correcting the name helps train a better item detector.</span>
+            </div>
+            <button class="btn btn-primary btn-block btn-lg" type="submit">Save correction</button>
+          </form>`);
+        $$('.choice', panel).forEach((b) => (b.onclick = () => {
+          pick = b.dataset.spot || null;
+          $$('.choice', panel).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+        }));
+        $('#fix', panel).onsubmit = (e) => {
+          e.preventDefault();
+          const newLabel = $('#fix-label', panel).value.trim().toLowerCase() || it.label;
+          const to = spots.find((p) => p.id === pick);
+          const emb = it.emb ? btoa(String.fromCharCode(...new Uint8Array(Float32Array.from(it.emb).buffer))) : null;
+          store.set((st) => {
+            st.corrections.unshift({ id: uid(), itemId: it.id, label: it.detLabel || it.label, newLabel, fromSpot: spot?.name ?? null, toSpot: to?.name ?? null, toSpotId: s.sample ? undefined : (to?.id ?? null), emb, date: new Date().toISOString() });
+            st.corrections = st.corrections.slice(0, 500);
+            // A renamed item becomes a training example for the next detector (YOLO export in Account).
+            if (newLabel !== it.label && !s.sample && it.thumb) st.training.unshift({ id: uid(), label: newLabel, was: it.detLabel || it.label, image: it.thumb, date: new Date().toISOString() });
+          });
+          its.forEach((x) => { x.spotId = pick; });
+          it.label = newLabel;
+          rewrite(task, s);
+          session.save();
+          close();
+          award('correction');
+          toast('Saved. Tidy Map will match it this way next time.');
+          render();
+        };
+      }
+
+      async function celebrate() {
+        const total = s.items.reduce((a, i) => a + i.count, 0);
+        const put = s.items.filter((i) => s.done.includes(i.id)).reduce((a, i) => a + i.count, 0);
+        const mins = Math.max(1, Math.round((Date.now() - s.startedAt) / 60000));
+        const homed = s.items.filter((i) => i.spotId).reduce((a, i) => a + i.count, 0);
+        if (!s.logged) {
+          s.logged = true;
+          const allHomedDone = put > 0 && put >= homed;
+          if (allHomedDone) s.earned.push(...award('room', { spotless: put === total }));
+          session.save();
+          const xp = s.earned.filter((e) => e.kind === 'xp').reduce((a, e) => a + e.amount, 0);
+          store.set((st) => st.history.unshift({ id: uid(), date: new Date().toISOString(), total, done: put, minutes: mins, sample: !!s.sample, xp }));
+        }
+        const used = [...new Set(s.items.filter((i) => s.done.includes(i.id)).map((i) => i.spotId))].map((id) => s.spots.find((p) => p.id === id)).filter(Boolean);
+        root.innerHTML = `
+          <div class="task-layout">
+            ${sceneHTML(s, [])}
+            <section class="celebrate stack" aria-labelledby="cel-h">
+              <h1 class="h2" id="cel-h" tabindex="-1">${put === total ? 'Room done.' : 'Nice work.'}</h1>
+              <p class="big-number">${put}<small> of ${total}</small></p>
+              <p class="lede">items back home in about ${mins} minute${mins === 1 ? '' : 's'}.</p>
+              <div class="tapes" aria-label="Spots you used">${used.map((p, i) => `<span class="tape is-lg" style="animation-delay:${i * 30}ms">${esc(p.name)}</span>`).join('')}</div>
+              <div class="stack-sm" style="margin-top:var(--s6)">
+                <a class="btn btn-primary btn-block btn-lg" href="/check">${icon('camera')}Check my work</a>
+                <a class="btn btn-secondary btn-block" href="/">Back to home</a>
+              </div>
+            </section>
+          </div>`;
+        applyTidied(root, s);
+        if (s.earned.length && !s.rewardShown) {
+          s.rewardShown = true; session.save();
+          await showRewards(s.earned, { title: put === total ? 'Room done!' : 'Nice work!', sub: `${put} of ${total} items back home.` });
+        }
+        root.querySelector('#cel-h')?.focus();
+      }
+
+      render(true);
+    },
+  };
+}
+
+// Before/after check. With your own room, the after photo is checked by the detector on the
+// device only. In the sample room it is simulated from the tasks you marked done.
+export function check() {
+  const s = session.get();
+  if (!s) return noSession();
+  const total = s.items.reduce((a, i) => a + i.count, 0);
+
+  const resultHTML = (left, { caption, note } = {}) => {
+    const put = total - left.reduce((a, i) => a + i.count, 0);
+    return `
+      <div class="task-layout">
+        <div class="stack">
+          ${sceneHTML(s, left.map((i) => i.id), { hideDone: false, items: left, caption })}
+          ${note ? `<div class="notice notice-info">${icon('info')}<p>${note}</p></div>` : ''}
+        </div>
+        <section class="stack" aria-labelledby="chk-h">
+          <h1 class="h2" id="chk-h">${put} of ${total} items put away</h1>
+          <div class="meter" style="height:12px;border-radius:6px" role="img" aria-label="${put} of ${total}"><i style="transform:scaleX(${put / total})"></i></div>
+          ${left.length ? `
+            <h2 class="h3" style="margin-top:var(--s6)">Still out</h2>
+            <ul class="list">${left.map((it) => {
+              const sp = s.spots.find((p) => p.id === it.spotId);
+              return `<li class="list-row" style="grid-template-columns:56px 1fr"><span class="thumb">${thumbOf(s, it)}</span><span class="row-body"><span style="display:block;font-weight:500">${esc(cap(nameOf(it)))}</span>${sp ? tape(sp.name) : `<span class="row-sub" style="display:block">Needs a home</span>`}</span></li>`;
+            }).join('')}</ul>
+            <div class="stack-sm" style="margin-top:var(--s5)">
+              <button class="btn btn-primary btn-block btn-lg" id="again">Tidy the rest</button>
+              <button class="btn btn-secondary btn-block" id="finish">Finish for now</button>
+            </div>`
+          : `<p class="lede">Everything is back where it belongs.</p><button class="btn btn-primary btn-block btn-lg" id="finish" style="margin-top:var(--s5)">Finish</button>`}
+        </section>
+      </div>`;
+  };
+
+  const bind = (el, left) => {
+    el.querySelector('#again')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const leftIds = new Set(left.map((i) => i.id));
+      const doneNames = s.items.filter((i) => !leftIds.has(i.id)).map((i) => nameOf(i));
+      if (!s.sample) {
+        // Pip re-plans just what's left, knowing what you already put away.
+        btn.disabled = true; btn.textContent = 'Pip is re-planning…';
+        const out = await planTasks(left, s.spots, { mode: 'replan', doneItems: doneNames });
+        s.plan = out.plan; s.trace = out.trace; s.planUsage = out.usage; s.planWarning = out.warning;
+      } else {
+        s.plan.tasks = s.plan.tasks.filter((t) => t.item_ids.some((id) => leftIds.has(id)));
+        s.plan.tasks.forEach((t, i) => (t.step = i + 1));
+      }
+      s.done = s.done.filter((id) => !leftIds.has(id));
+      s.index = 0; s.status = {}; s.logged = false; s.rewardShown = false; s.earned = []; s.startedAt = Date.now(); s.checked = false;
+      session.save();
+      go('/tasks');
+    });
+    el.querySelector('#finish').addEventListener('click', () => { session.clear(); go('/'); });
+  };
+
+  const rewardCheck = async (left) => {
+    if (s.checked) return;
+    s.checked = true; session.save();
+    const ev = award('check', { spotless: !left.length });
+    await showRewards(ev, { title: left.length ? 'Checked!' : 'Spotless!', sub: left.length ? `${left.length} thing${left.length === 1 ? '' : 's'} still out.` : 'Everything is back where it belongs.' });
+  };
+
+  return {
+    title: 'Check my work',
+    back: '/tasks',
+    backLabel: 'Back to tasks',
+    noTabs: true,
+    wide: true,
+    html: `<div id="chk"></div>`,
+    mount(el) {
+      const root = el.querySelector('#chk');
+      if (s.sample) {
+        const left = s.items.filter((i) => !s.done.includes(i.id));
+        root.innerHTML = resultHTML(left, { caption: 'After photo, simulated', note: 'In the sample room, the after photo is built from the tasks you marked done. With your own room, you take a new photo and the detector compares it on your phone.' });
+        applyTidied(root, s);
+        bind(root, left);
+        rewardCheck(left);
         return;
       }
-      st.open = false;
-      st.flash = changed ? 'Thanks, corrected. Future scans will use this.' : '';
-      render();
-    });
-    return el('div', { class: 'wrong-panel' },
-      ...forms.map((f) => f.node),
-      err,
-      el('div', { class: 'row' },
-        el('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { st.open = false; render(); } }, 'Cancel'),
-        save));
-  }
-
-  function renderTask(t) {
-    const spotsLine = [...new Set(t.items.map((i) => i.goes_to))].join(', ');
-    const flash = st.flash;
-    st.flash = '';
-    show(el('main', { class: 'screen' },
-      header(`Task ${st.i + 1} of ${total}`),
-      el('h1', { class: 'task-text' }, t.instruction),
-      el('p', { class: 'muted' }, `Goes to: ${spotsLine}`),
-      flash ? el('p', { class: 'notice', role: 'status' }, flash) : null,
-      photoWithBoxes(s.photoUrl, t.items),
-      st.open
-        ? wrongPanel(t)
-        : el('button', { class: 'btn btn-quiet btn-wrong', type: 'button', onclick: () => { st.open = true; render(); } }, 'This is wrong'),
-      el('div', { class: 'row sticky' },
-        el('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { st.open = false; st.skipped += 1; advance(); } }, 'Skip'),
-        el('button', { class: 'btn btn-big', type: 'button', onclick: () => { st.open = false; st.done += 1; advance(); } }, 'Done'),
-      ),
-      qualityNote,
-      rawBlock,
-    ));
-  }
-
-  function homelessRow(it, rerender) {
-    const key = it;
-    const label = `${it.count > 1 ? it.count + '× ' : ''}${it.name}`;
-    if (st.assigned.has(key)) {
-      return el('li', { class: 'home-row assigned' }, el('strong', {}, label), el('span', { class: 'muted' }, `✓ ${it.goes_to}`));
-    }
-    const select = el('select', { 'aria-label': `Where does ${it.name} go?` },
-      el('option', { value: '' }, 'Choose a spot…'),
-      ...spots.map((sp) => el('option', { value: sp.id }, sp.name)),
-      el('option', { value: '__new' }, '+ New spot…'));
-    const newName = el('input', { type: 'text', placeholder: 'New spot name', maxlength: '60', hidden: true, 'aria-label': 'New spot name' });
-    const err = el('p', { class: 'error', hidden: true });
-    const save = el('button', { class: 'btn', type: 'button', disabled: true }, 'Save');
-    select.addEventListener('change', () => {
-      const isNew = select.value === '__new';
-      newName.hidden = !isNew;
-      save.disabled = !select.value;
-      if (isNew) newName.focus();
-    });
-    save.addEventListener('click', async () => {
-      let name;
-      if (select.value === '__new') {
-        name = newName.value.trim();
-        if (!name) {
-          err.textContent = 'Give the new spot a name.';
-          err.hidden = false;
-          newName.focus();
-          return;
-        }
-        const now = Date.now();
-        const spot = { id: newId(), name, items: it.name, room: '', photo: null, createdAt: now, updatedAt: now };
+      // Real room: take an after photo from about the same spot.
+      root.innerHTML = `
+        <div class="stack" style="max-width:600px;margin:0 auto">
+          <h1 class="h2">Take an after photo</h1>
+          <p class="lede">Stand where you took the first one. The check runs on your phone; nothing is sent.</p>
+          ${sceneHTML(s, [], { caption: 'Before' })}
+          <label class="btn btn-primary btn-block btn-lg">${icon('camera')}<span>Take after photo</span><input type="file" accept="image/*" capture="environment" id="after" class="visually-hidden"></label>
+          <p class="meta" id="chk-status" aria-live="polite"></p>
+        </div>`;
+      root.querySelector('#after').onchange = async (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const status = root.querySelector('#chk-status');
+        status.textContent = 'Checking on your phone…';
         try {
-          await db.put(spot);
-        } catch {
-          err.textContent = "Couldn't save the new spot. Try again.";
-          err.hidden = false;
-          return;
+          const { fileToCanvas } = await import('../photo.js');
+          const { compareAfter } = await import('../pipeline.js');
+          const after = await fileToCanvas(f);
+          const { left } = await compareAfter(after, s);
+          root.innerHTML = resultHTML(left, { caption: 'Still out, shown on your before photo' });
+          bind(root, left);
+          rewardCheck(left);
+        } catch (err) {
+          status.textContent = err.code === 'no_model' ? 'The item detector isn’t installed yet, so the after photo can’t be checked.' : 'The check didn’t finish. Try another photo.';
         }
-        spots.push(spot);
-      } else {
-        name = (spots.find((sp) => sp.id === select.value) || {}).name;
-      }
-      it.goes_to = name;
-      st.assigned.add(key);
-      rerender();
-    });
-    return el('li', { class: 'home-row' }, el('strong', {}, label), select, newName, err, save);
-  }
-
-  function renderHomeless() {
-    const list = el('ul', { class: 'home-list' });
-    const draw = () => {
-      list.replaceChildren(...homeless.map((it) => homelessRow(it, draw)));
-    };
-    draw();
-    show(el('main', { class: 'screen' },
-      header(`Task ${st.i + 1} of ${total}`),
-      el('h1', { class: 'task-text' }, 'Needs a home'),
-      el('p', { class: 'muted' }, 'These have no matching spot. Pick one, make a new one, or leave them for now.'),
-      photoWithBoxes(s.photoUrl, homeless),
-      list,
-      unclear.length ? el('p', { class: 'notice' }, `Couldn't identify: ${unclear.join(', ')}`) : null,
-      el('div', { class: 'row sticky' },
-        el('button', { class: 'btn btn-big', type: 'button', onclick: () => { st.done += 1; advance(); } }, 'Finish'),
-      ),
-      rawBlock,
-    ));
-  }
-
-  if (!total) {
-    show(el('main', { class: 'screen center' },
-      el('div', { class: 'big-emoji', 'aria-hidden': 'true' }, '✨'),
-      el('h1', {}, 'Nothing to tidy'),
-      el('p', { class: 'muted' }, unclear.length ? `Couldn't identify: ${unclear.join(', ')}` : 'The AI found no out-of-place items in this photo.'),
-      qualityNote,
-      el('a', { class: 'btn', href: '#/scan' }, 'Try another photo'),
-      rawBlock,
-    ));
-  } else {
-    render();
-  }
-  return root;
+      };
+    },
+  };
 }

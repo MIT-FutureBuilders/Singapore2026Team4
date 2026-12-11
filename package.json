@@ -1,15 +1,26 @@
 {
-  "name": "my-app",
-  "version": "1.0.0",
+  "name": "tidy-map",
+  "version": "0.1.0",
   "private": true,
-  "main": "server.js",
+  "description": "Photograph a messy room, get short ordered tasks that put each item back in its own home.",
+  "type": "module",
   "scripts": {
-    "start": "node server.js",
+    "build": "node scripts/build-vendor.mjs",
+    "start": "node scripts/build-vendor.mjs && node server.js",
     "dev": "node server.js"
   },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
-    "jimp": "^0.22.12",
-    "heic-decode": "^2.1.0",
-    "libheif-js": "^1.23.7"
+    "@anthropic-ai/sdk": "^1.19.0",
+    "@supabase/supabase-js": "^2.120.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@mediapipe/tasks-vision": "^1.3.0",
+    "esbuild": "^0.28.2",
+    "onnxruntime-web": "^1.31.1"
   }
 }
