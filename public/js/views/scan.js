@@ -197,7 +197,14 @@ export default function scan(_m, url) {
           if (!history.length) { toast('Nothing to undo'); return; }
           ctx.putImageData(history.pop(), 0, 0); manual = Math.max(0, manual - 1); sync();
         };
-        flow.querySelector('#use').onclick = () => { photo = cv; processing({ faces: n + manual }); };
+        flow.querySelector('#use').onclick = () => { photo = cv;
+          if (['localhost', '127.0.0.1'].includes(location.hostname)) {
+            const allow = window.confirm(
+              'Allow local AI to analyse this entire blurred photo on your computer?'
+            );
+            sessionStorage.setItem('fullscanConsent', allow ? 'yes' : 'no');
+          }
+          processing({ faces: n + manual }); };
       }
 
       // ---------- processing ----------

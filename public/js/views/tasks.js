@@ -5,7 +5,7 @@ import { icon } from '../icons.js';
 import { esc, tape, toast, sheet, $, $$ } from '../ui.js';
 import { sceneSVG } from '../sample-room.js';
 import { award, mascot, track } from '../game.js';
-import { traceHTML, planTasks } from '../planner.js';
+import { traceHTML, planTasks, localPlan } from '../planner.js';
 import { showRewards } from '../rewards.js';
 import { go } from '../app.js';
 
@@ -30,13 +30,13 @@ export function sceneHTML(s, currentIds, { hideDone = true, items = s.items, cap
   const k = W / 1200; // stroke and tag sizes scale with the photo
   const r = 10 * k;
   const roundRect = ([x, y, w, h]) => `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1 -${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1 -${r} -${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r} -${r}z`;
-  const boxesOf = (it) => it.boxes || [it.box];
+  const boxesOf = (it) => (it.boxes || [it.box]).filter(b => Array.isArray(b) && b.length === 4);
   const holes = items.filter((i) => currentIds.includes(i.id)).flatMap(boxesOf).map(roundRect).join('');
   const marks = items.map((it) => {
     const now = currentIds.includes(it.id);
     const gone = hideDone && s.done?.includes(it.id);
     const rects = boxesOf(it).map(([x, y, w, h]) => `<rect class="box ${now ? 'is-now' : ''} ${gone ? 'is-gone' : ''}" x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" style="stroke-width:${(now ? 4 : 2) * k}px"/>`).join('');
-    if (!now) return rects;
+    if (!now || !it.box) return rects;
     const [x, y, w, h] = it.box;
     const text = nameOf(it).toUpperCase();
     const fs = 28 * k, tw = (text.length * 19 + 36) * k, th = 48 * k;
@@ -47,7 +47,7 @@ export function sceneHTML(s, currentIds, { hideDone = true, items = s.items, cap
   const base = s.sample ? sceneSVG() : `<img src="${s.photo}" alt="Your room, with faces blurred" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">`;
   return `<div class="scene" style="aspect-ratio:${W}/${H}">${base}
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0;width:100%;height:100%" aria-hidden="true">
-      ${currentIds.length ? `<path class="dim" fill-rule="evenodd" d="M0 0h${W}v${H}H0z${holes}"/>` : ''}${marks}</svg>
+      ${holes.length ? `<path class="dim" fill-rule="evenodd" d="M0 0h${W}v${H}H0z${holes}"/>` : ''}${marks}</svg>
     ${caption ? `<span class="scene-cap">${esc(caption)}</span>` : s.sample ? '<span class="scene-cap">Sample room</span>' : ''}</div>`;
 }
 
@@ -70,6 +70,13 @@ const thumbOf = (s, it) => (it.thumb ? `<img src="${it.thumb}" alt="">` : s.samp
 export function tasks() {
   const s = session.get();
   if (!s) return noSession();
+  if (!s.sample && s.items?.length && !s.plan.tasks.length) {
+    const { tasks, needs_a_home } = localPlan(s.items, s.spots);
+    s.plan = { tasks, needs_a_home, summary: '' };
+    s.index = 0;
+    s.status = {};
+    session.save();
+  }
   s.done ??= [];
   s.earned ??= [];
 
