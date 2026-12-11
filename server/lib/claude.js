@@ -3,6 +3,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
+import { ollamaChat, OLLAMA_MODEL, VISION_MODEL } from './ollama.js';
 import { db } from './db.js';
 import { env, HttpError } from './http.js';
 
@@ -76,27 +77,54 @@ export const PlanInput = z.object({
 });
 
 export async function planTasks(input, userId) {
-  let res;
-  try {
-    res = await claude().messages.parse({
-      model: MODELS.haiku,
-      max_tokens: 8000,
-      system: PLANNER_SYSTEM,
-      output_config: { effort: 'low', format: zodOutputFormat(PlanSchema) },
-      messages: [{ role: 'user', content: JSON.stringify(input) }],
-    });
-  } catch (e) { throw apiError(e); }
-  const usage = await logUsage({ userId, route: 'plan', model: MODELS.haiku, usage: res.usage });
-  if (res.stop_reason === 'refusal') throw new HttpError(502, 'The planner declined this list. Remove anything unusual and scan again.', 'refusal');
-  const plan = res.parsed_output;
-  if (!plan) throw new HttpError(502, 'The planner sent back a list Tidy Map couldn’t read. Try again.', 'invalid_json');
+  const res = await ollamaChat({
+    model: OLLAMA_MODEL,
+    messages: [
+      { role: 'system', content: PLANNER_SYSTEM },
+      { role: 'user', content: JSON.stringify(input) }
+    ],
+    format: 'json'
+  });
 
-  // "Never invent items": every id must come from the input.
-  const ids = new Set(input.items.map((i) => i.id));
-  const bad = [...plan.tasks.flatMap((t) => t.item_ids), ...plan.needs_a_home].filter((id) => !ids.has(id));
-  if (bad.length) throw new HttpError(502, 'The planner mentioned items that weren’t in your room. Try again.', 'invented_items');
-  plan.tasks = plan.tasks.filter((t) => t.item_ids.length).map((t, i) => ({ ...t, step: i + 1 }));
+  const usage = await logUsage({
+    userId, route: 'plan',
+    model: OLLAMA_MODEL, usage: res.usage
+  });
+
+  const plan = parseOutput(res, PlanSchema);
+  const homeless = new Set(input.items.filter(i => i.spot === null).map(i => i.id));
+  plan.needs_a_home = [...homeless];
+  plan.tasks = plan.tasks.map(t => ({
+    ...t,
+    item_ids: t.item_ids.filter(id => !homeless.has(id))
+  })).filter(t => t.item_ids.length);
+  const ids = input.items.map(i => i.id);
+  const used = [...plan.tasks.flatMap(t => t.item_ids), ...plan.needs_a_home];
+
+  if (used.length !== ids.length ||
+      new Set(used).size !== ids.length ||
+      used.some(id => !ids.includes(id))) {
+    throw new HttpError(502, 'Invalid item allocation.', 'invalid_plan');
+  }
+
+  plan.tasks = plan.tasks.filter(t => t.item_ids.length)
+    .map((t, i) => ({ ...t, step: i + 1 }));
+
   return { plan, usage };
+}
+
+function parseOutput(res, schema) {
+  let data;
+  try {
+    data = JSON.parse(res.message.content);
+  } catch {
+    throw new HttpError(502, 'Invalid model JSON.', 'invalid_json');
+  }
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) {
+    throw new HttpError(502, 'Invalid model output.', 'invalid_output');
+  }
+  return parsed.data;
 }
 
 /* ---------------- uncertain item fallback ---------------- */
@@ -111,42 +139,33 @@ Name the single main object in a few words, as someone tidying would call it.${g
 Use "low" confidence if you can't tell.`;
 
 export async function identify({ image, guess }, userId) {
-  const content = [
-    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
-    { type: 'text', text: ID_PROMPT(guess) },
-  ];
-  let first;
-  try {
-    first = await claude().messages.parse({
-      model: MODELS.haiku, max_tokens: 2000,
-      output_config: { effort: 'low', format: zodOutputFormat(IdSchema) },
-      messages: [{ role: 'user', content }],
-    });
-  } catch (e) { throw apiError(e); }
-  const u1 = await logUsage({ userId, route: 'identify', model: MODELS.haiku, usage: first.usage, image: true });
-  const a = first.stop_reason === 'refusal' ? null : first.parsed_output;
-  if (a && a.confidence !== 'low') return { ...a, model: MODELS.haiku, usage: [u1] };
+  const res = await ollamaChat({
+    model: VISION_MODEL,
+    messages: [{
+      role: 'user',
+      content: ID_PROMPT(guess) +
+        '\\nReturn JSON with label and confidence (high, medium or low).',
+      images: [image]
+    }],
+    format: 'json'
+  });
 
-  // Still unsure: retry once with Sonnet. Server-side fallbacks re-run a policy decline on another model.
-  let second;
+  const usage = await logUsage({
+    userId, route: 'identify',
+    model: VISION_MODEL, usage: res.usage, image: true
+  });
+
+  let result;
   try {
-    second = await claude().beta.messages.create({
-      model: MODELS.sonnet, max_tokens: 4000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: 'low', format: zodOutputFormat(IdSchema) },
-      messages: [{ role: 'user', content }],
-    });
-  } catch (e) {
-    if (a) return { ...a, model: MODELS.haiku, usage: [u1] };
-    throw apiError(e);
+    result = parseOutput(res, IdSchema);
+  } catch {
+    result = {
+      label: guess || 'unknown item',
+      confidence: 'low'
+    };
   }
-  const u2 = await logUsage({ userId, route: 'identify', model: MODELS.sonnet, usage: second.usage, image: true });
-  if (second.stop_reason === 'refusal') return { label: a?.label || guess || 'unknown item', confidence: 'low', model: MODELS.haiku, usage: [u1, u2] };
-  const text = second.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const parsed = IdSchema.safeParse((() => { try { return JSON.parse(text); } catch { return null; } })());
-  if (!parsed.success) return { label: a?.label || guess || 'unknown item', confidence: 'low', model: MODELS.haiku, usage: [u1, u2] };
-  return { ...parsed.data, model: MODELS.sonnet, usage: [u1, u2] };
+
+  return { ...result, model: VISION_MODEL, usage: [usage] };
 }
 
 /* ---------------- evaluation baseline: photo straight to Haiku ---------------- */
@@ -160,18 +179,226 @@ const BaselineSchema = z.object({
 });
 
 export async function baseline({ image, spots }, userId) {
-  let res;
-  try {
-    res = await claude().messages.parse({
-      model: MODELS.haiku, max_tokens: 8000,
-      output_config: { effort: 'low', format: zodOutputFormat(BaselineSchema) },
-      messages: [{ role: 'user', content: [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
-        { type: 'text', text: `List every item in this room that is out of place and should be put away, with how many there are. For each, pick where it belongs from these storage spots, or null if none fit:\n${JSON.stringify(spots)}` },
-      ] }],
-    });
-  } catch (e) { throw apiError(e); }
-  const usage = await logUsage({ userId, route: 'baseline', model: MODELS.haiku, usage: res.usage, image: true });
-  if (res.stop_reason === 'refusal' || !res.parsed_output) throw new HttpError(502, 'The baseline couldn’t read this photo.', 'invalid_json');
-  return { items: res.parsed_output.items, usage };
+  const visionRes = await ollamaChat({
+    model: VISION_MODEL,
+    messages: [{
+      role: 'user',
+      content:
+        'Carefully inspect this photo from top to bottom. ' +
+        'List visible physical objects that appear loose, stored on open shelves, or otherwise relevant to tidying. ' +
+        'Group identical objects when reasonable and mention estimated quantities. ' +
+        'Be concrete and descriptive. Do not output JSON.',
+      images: [image]
+    }]
+  });
+
+  const inventoryText = (visionRes.message?.content || '').trim();
+
+  const structRes = await ollamaChat({
+    model: OLLAMA_MODEL,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'Convert room inventory notes into strict JSON only. ' +
+          'Return an object with this shape: ' +
+          '{"items":[{"label":"string","count":1,"spot":"string|null"}]}. ' +
+          'Merge duplicates. Count must be an integer >= 1. ' +
+          'Use only the exact storage spot names provided by the user, or null. ' +
+          'If no good storage spot matches, use null. ' +
+          'Do not invent spot names. Do not include extra keys.'
+      },
+      {
+        role: 'user',
+        content:
+          'Storage spots: ' + JSON.stringify(spots) + '\n\n' +
+          'Inventory notes:\n' + inventoryText
+      }
+    ],
+    format: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              count: { type: 'integer', minimum: 1 },
+              spot: { type: ['string', 'null'] }
+            },
+            required: ['label', 'count', 'spot'],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ['items'],
+      additionalProperties: false
+    }
+  });
+
+  const combinedUsage = {
+    input_tokens: (visionRes.usage?.input_tokens || 0) + (structRes.usage?.input_tokens || 0),
+    output_tokens: (visionRes.usage?.output_tokens || 0) + (structRes.usage?.output_tokens || 0),
+  };
+
+  const usage = await logUsage({
+    userId,
+    route: 'baseline',
+    model: `${VISION_MODEL}+${OLLAMA_MODEL}`,
+    usage: combinedUsage,
+    image: true
+  });
+
+  return {
+    items: parseOutput(structRes, BaselineSchema).items,
+    usage
+  };
+}
+
+
+/* Counted local photo recognition */
+
+const COUNT_PROMPT =
+  'Identify all visible movable objects and count each object type. ' +
+  'Output one line per object type in the format: object name | quantity. ' +
+  'Count only visible objects. Ignore furniture and background. ' +
+  'Do not repeat entries. No explanations.';
+
+export async function countedScan({ image, spots }, userId) {
+  const vision = await ollamaChat({
+    model: VISION_MODEL,
+    messages: [{
+      role: 'user',
+      content: COUNT_PROMPT,
+      images: [image]
+    }],
+    options: {
+      temperature: 0.1,
+      num_ctx: 8192,
+      num_predict: 256
+    },
+    keepAlive: 0
+  });
+
+  if (vision.done_reason !== 'stop') {
+    throw new HttpError(
+      502, 'Incomplete recognition.', 'incomplete_scan'
+    );
+  }
+
+  const items = [];
+  const seen = new Set();
+
+  const lines = (vision.message?.content || '')
+    .trim().split(/\r?\n/).filter(x => x.trim());
+
+  for (const line of lines) {
+    const match = line.match(
+      /^\s*(?:[-*]\s*)?([^|]+)\|\s*(\d+)\s*$/
+    );
+
+    if (!match) {
+      throw new HttpError(
+        502, 'Invalid inventory format.', 'invalid_inventory'
+      );
+    }
+
+    const label = match[1].trim().toLowerCase();
+    const count = Number(match[2]);
+
+    if (!label || label.length > 60 ||
+        count < 1 || count > 99 || seen.has(label)) {
+      throw new HttpError(
+        502, 'Invalid inventory entry.', 'invalid_inventory'
+      );
+    }
+
+    seen.add(label);
+    items.push({ label, count, spot: null });
+  }
+
+  if (!items.length || items.length > 80) {
+    throw new HttpError(
+      502, 'Invalid inventory size.', 'invalid_inventory'
+    );
+  }
+
+  const storage = (spots || []).map(s =>
+    typeof s === 'string'
+      ? { name: s, holds: '' }
+      : { name: s?.name, holds: s?.holds || '' }
+  ).filter(s => typeof s.name === 'string' && s.name);
+
+  const allowed = new Set(storage.map(s => s.name));
+  let matchingUsage = {};
+
+  if (storage.length) {
+    try {
+      const result = await ollamaChat({
+        model: OLLAMA_MODEL,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Match each item to a suitable storage spot. ' +
+              'Use the exact spot names provided, or null. ' +
+              'Consider the holds descriptions. ' +
+              'Return JSON only: ' +
+              '{"matches":[{"index":0,"spot":null}]}. ' +
+              'Never invent storage spots.'
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              items: items.map((x, index) => ({
+                index, label: x.label, count: x.count
+              })),
+              storage
+            })
+          }
+        ],
+        format: 'json',
+        options: { num_predict: 1024 },
+        keepAlive: 0
+      });
+
+      matchingUsage = result.usage || {};
+
+      const parsed = JSON.parse(result.message.content);
+      const assigned = new Set();
+
+      for (const m of parsed.matches || []) {
+        if (Number.isInteger(m.index) &&
+            items[m.index] &&
+            !assigned.has(m.index) &&
+            (m.spot === null || allowed.has(m.spot))) {
+          items[m.index].spot = m.spot;
+          assigned.add(m.index);
+        }
+      }
+    } catch (e) {
+      console.warn('Storage matching failed:', e.message);
+    }
+  }
+
+  const usage = await logUsage({
+    userId,
+    route: 'baseline',
+    model: `${VISION_MODEL}+${OLLAMA_MODEL}`,
+    usage: {
+      input_tokens:
+        (vision.usage?.input_tokens || 0) +
+        (matchingUsage.input_tokens || 0),
+      output_tokens:
+        (vision.usage?.output_tokens || 0) +
+        (matchingUsage.output_tokens || 0)
+    },
+    image: true
+  });
+
+  console.log('[counted-scan]', JSON.stringify(items));
+
+  return { items, usage };
 }

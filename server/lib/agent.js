@@ -5,7 +5,7 @@
 // Every step is recorded in a trace the app shows as "How Pip planned this".
 // Text only: no image ever reaches this code.
 import { z } from 'zod';
-import { claude, apiError, logUsage, MODELS } from './claude.js';
+import { ollamaChat } from './ollama.js';
 import { HttpError } from './http.js';
 
 const MAX_TURNS = 8;
@@ -119,6 +119,16 @@ const AnswerSchema = z.object({ text: z.string().min(1).max(400), spot: z.string
 
 const BASE = `You are Pip, the planning agent inside Tidy Map, a tidying app. You work by calling tools.
 Rules:
+- If an item has a non-null spot and high confidence, use that spot directly.
+- Never ask the user about high-confidence matches.
+- Only search memory for actual items with uncertain or missing storage spots.
+- Never treat examples in tool descriptions as actual items.
+- If all items have high-confidence storage spots, submit the plan immediately after retrieving the required data.
+- If an item has a non-null spot and high confidence, use that spot directly.
+- Never ask the user about high-confidence matches.
+- Only search memory for actual items with uncertain or missing storage spots.
+- Never treat examples in tool descriptions as actual items.
+- If all items have high-confidence storage spots, submit the plan immediately after retrieving the required data.
 - Only use items and spots that your tools return. Never invent items.
 - Instructions are one short, specific sentence, e.g. "Put the 3 books on the shelf by the window."
 - Group items going to the same spot into one task. Each task should take under 2 minutes.
@@ -211,56 +221,84 @@ function firstMessage(input) {
 /* ---------------- the loop ---------------- */
 
 export async function runAgent(input, userId) {
-  const tools = Object.entries(TOOLS).filter(([, t]) => t.modes.includes(input.mode)).map(([name, t]) => ({ name, description: t.description, input_schema: t.input_schema }));
-  const messages = [{ role: 'user', content: firstMessage(input) }];
+  const tools = Object.entries(TOOLS)
+    .filter(([, t]) => t.modes.includes(input.mode))
+    .map(([name, t]) => ({
+      type: 'function',
+      function: {
+        name,
+        description: t.description,
+        parameters: t.input_schema
+      }
+    }));
+
+  const messages = [
+    { role: 'system', content: SYSTEM[input.mode] },
+    { role: 'user', content: firstMessage(input) }
+  ];
   const trace = [];
   const state = { final: null, asked: false };
-  const usage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, turns: 0 };
+  const usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cost_usd: 0,
+    turns: 0
+  };
   let nudged = false;
 
   for (let turn = 0; turn < MAX_TURNS && !state.final; turn++) {
-    let res;
-    try {
-      res = await claude().messages.create({
-        model: MODELS.haiku,
-        max_tokens: 8000,
-        system: SYSTEM[input.mode],
-        tools,
-        output_config: { effort: 'low' },
-        messages,
-      });
-    } catch (e) { throw apiError(e); }
+    const res = await ollamaChat({ messages, tools });
     usage.turns++;
-    const u = await logUsage({ userId, route: `agent:${input.mode}`, model: MODELS.haiku, usage: res.usage });
-    usage.input_tokens += u.input_tokens; usage.output_tokens += u.output_tokens; usage.cost_usd += u.cost_usd;
+    usage.input_tokens += res.usage.input_tokens;
+    usage.output_tokens += res.usage.output_tokens;
 
-    if (res.stop_reason === 'refusal') throw new HttpError(502, 'Pip couldn’t plan this list. Remove anything unusual and scan again.', 'refusal');
-    if (res.stop_reason === 'max_tokens') throw new HttpError(502, 'Pip’s plan got too long. Try a smaller part of the room.', 'too_long');
+    const calls = res.message.tool_calls || [];
+    messages.push(res.message);
 
-    const calls = res.content.filter((b) => b.type === 'tool_use');
     if (!calls.length) {
-      // Finished talking without submitting: remind it once to use the submit tool.
       if (nudged) break;
       nudged = true;
-      messages.push({ role: 'assistant', content: res.content });
-      messages.push({ role: 'user', content: `Call ${input.mode === 'ask' ? 'answer' : 'submit_plan'} now.` });
+      messages.push({
+        role: 'user',
+        content: `Call ${input.mode === 'ask' ? 'answer' : 'submit_plan'} now.`
+      });
       continue;
     }
-    messages.push({ role: 'assistant', content: res.content });
-    const results = [];
+
     for (const call of calls) {
-      const allowed = TOOLS[call.name]?.modes.includes(input.mode);
-      const out = state.final ? { error: 'Already finished.' } : !allowed ? { error: `Tool ${call.name} isn't available here.` } : runTool(call.name, call.input || {}, input, state);
-      trace.push({ tool: call.name, note: out.note || (out.error ? clip(out.error, 120) : ''), ok: !out.error });
-      results.push({ type: 'tool_result', tool_use_id: call.id, content: JSON.stringify(out.error ? { error: out.error } : out.result), ...(out.error ? { is_error: true } : {}) });
+      const name = call.function.name;
+      const args = call.function.arguments || {};
+      const allowed = TOOLS[name]?.modes.includes(input.mode);
+
+      const out = state.final
+        ? { error: 'Already finished.' }
+        : !allowed
+          ? { error: `Tool ${name} is not available.` }
+          : runTool(name, args, input, state);
+
+      trace.push({
+        tool: name,
+        note: out.note || (out.error ? clip(out.error, 120) : ''),
+        ok: !out.error
+      });
+
+      messages.push({
+        role: 'tool',
+        tool_name: name,
+        content: JSON.stringify(out.error ? { error: out.error } : out.result)
+      });
     }
-    messages.push({ role: 'user', content: results });
   }
 
-  if (!state.final) throw new HttpError(502, 'Pip couldn’t finish the plan. Try again.', 'agent_incomplete');
-  if (state.final.type === 'plan') {
-    state.final.tasks = state.final.tasks.map((t, i) => ({ step: i + 1, ...t }));
+  if (!state.final) {
+    throw new HttpError(502, 'Pip could not finish the plan.', 'agent_incomplete');
   }
+
+  if (state.final.type === 'plan') {
+    state.final.tasks = state.final.tasks.map((t, i) => ({
+      step: i + 1, ...t
+    }));
+  }
+
   return { result: state.final, trace, usage };
 }
-
