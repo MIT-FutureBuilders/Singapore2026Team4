@@ -85,6 +85,12 @@ export async function planTasks(items, spots, { mode = 'plan', doneItems = [], o
       out = await api('/api/plan', { method: 'POST', body: payload });
       trace = [...trace, ...(out.trace || [])];
     }
+    const covered = new Set((out.tasks || []).flatMap(t => t.item_ids));
+    const extra = localPlan(items.filter(i => !covered.has(i.id)), spots).tasks;
+    out.tasks = [...(out.tasks || []), ...extra].map((t, i) => ({
+      ...t, step: i + 1
+    }));
+
     return {
       plan: { tasks: out.tasks, needs_a_home: out.needs_a_home, summary: out.summary || '' },
       source: out.planner === 'single' ? 'claude' : 'agent', trace, scansLeft: out.scansLeft, usage: out.usage,

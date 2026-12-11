@@ -63,9 +63,89 @@ export async function runScan(photo, { onStep = () => {} } = {}) {
     onStep('identify', 'done', `${stats.sentCrops} close-up${stats.sentCrops === 1 ? '' : 's'} checked`);
   }
 
+  // Optional local whole-photo recognition.
+  if (['localhost', '127.0.0.1'].includes(location.hostname) &&
+      sessionStorage.getItem('fullscanConsent') === 'yes') {
+    onStep('identify', 'active', 'Analysing full photo with local AI');
+
+    try {
+      const out = await api('/api/fullscan', {
+        method: 'POST',
+        body: {
+          image: canvasToBase64(shrink(photo, 1920), 0.9),
+          spots: spots.map(s => ({
+            name: s.name,
+            holds: s.belongs || ''
+          })),
+          consent: true,
+          device_id: deviceId()
+        }
+      });
+
+      const normalize = label =>
+        label.toLowerCase().trim().replace(/\s+/g, ' ');
+
+      const recognized = [];
+
+      for (const x of out.items || []) {
+        const label = String(x.label || '').trim();
+        const key = normalize(label);
+        const count = Number(x.count);
+
+        if (!key || CONFIG.ignoreLabels.includes(key)) continue;
+        if (!Number.isInteger(count) || count < 1 || count > 99) continue;
+
+        const candidates = items.filter(it =>
+          normalize(it.label) === key
+        );
+
+        const exact = candidates.length === 1 &&
+          candidates[0].count === count
+          ? candidates[0] : null;
+
+        recognized.push({
+          ...(exact || {}),
+          id: exact?.id || `i-${uid()}`,
+          label,
+          count,
+          boxes: exact?.boxes || [],
+          box: exact?.box || null,
+          crop: exact?.crop || null,
+          confidence: exact?.confidence || 'low',
+          score: exact?.score || 0,
+          identifiedBy: 'local-vision',
+          suggestedSpot: x.spot || null
+        });
+      }
+
+      if (!recognized.length) {
+        throw new Error('No valid recognized items');
+      }
+
+      items.splice(0, items.length, ...recognized);
+
+      const total = items.reduce((n, i) => n + i.count, 0);
+
+      onStep(
+        'identify', 'done',
+        `${total} objects in ${items.length} groups`
+      );
+    } catch (e) {
+      console.warn('Fullscan failed:', e.message);
+      onStep('identify', 'done', 'Using detector results');
+    }
+  }
+
   onStep('match', 'active');
   const { usedClip } = await matchItems(items, spots, { onProgress: (n, t) => onStep('match', 'active', `${n} of ${t}`) });
   for (const it of items) if (it.spotId === undefined) it.spotId = wordMatch(it.label, spots)?.id ?? null;
+  for (const it of items) {
+    if (it.spotId == null && it.suggestedSpot) {
+      const match = spots.find(s => s.name === it.suggestedSpot);
+      if (match) it.spotId = match.id;
+    }
+  }
+
   onStep('match', 'done', usedClip ? 'Matched by look and name' : 'Matched by name');
 
   onStep('plan', 'active');
@@ -73,7 +153,7 @@ export async function runScan(photo, { onStep = () => {} } = {}) {
   onStep('plan', 'done', source === 'agent' ? `Planned by Pip in ${trace.length} steps` : source === 'claude' ? 'Planned' : 'Planned on your phone');
 
   return {
-    items: items.map(({ crop, emb, ...rest }) => ({ ...rest, thumb: shrink(crop, 160).toDataURL('image/jpeg', 0.7), emb: emb ? Array.from(emb) : null })),
+    items: items.map(({ crop, emb, ...rest }) => ({ ...rest, thumb: crop ? shrink(crop, 160).toDataURL('image/jpeg', 0.7) : null, emb: emb ? Array.from(emb) : null })),
     plan, planSource: source, planWarning: warning, trace, planUsage: usage, scansLeft, backend, usedClip,
     sentCrops: stats.sentCrops, ms: Math.round(performance.now() - stats.startedAt),
     dims: [photo.width, photo.height],
